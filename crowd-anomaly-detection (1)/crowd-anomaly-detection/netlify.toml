@@ -1,0 +1,11 @@
+[build]
+  command = "echo Static frontend deployment"
+  publish = "frontend"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Netlify hosts the dashboard. The Python API and WebSocket stream
+# run as a separate service defined in render.yaml.

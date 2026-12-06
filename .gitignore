@@ -1,0 +1,13 @@
+.venv/
+**/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+**/sample_data/uploads/*
+!**/sample_data/uploads/.gitkeep
+**/outputs/*
+!**/outputs/.gitkeep
+**/frontend-deploy.zip
