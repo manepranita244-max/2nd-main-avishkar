@@ -1,0 +1,8 @@
+[build]
+  command = "node netlify-build.js"
+  publish = "crowd-anomaly-detection (1)/crowd-anomaly-detection/frontend"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
