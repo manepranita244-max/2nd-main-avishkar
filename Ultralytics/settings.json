@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "C:\\Users\\Mukesh\\OneDrive\\Desktop\\avishkaar\\2nd-main-avishkar\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "c735a013d191553c498d96f511681daa1b34f32324ab22935c0c368f97dc6774",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
