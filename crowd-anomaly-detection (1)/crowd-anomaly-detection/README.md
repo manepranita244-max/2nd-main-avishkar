@@ -46,18 +46,22 @@ frame:
 
 The first `calibration_frames` (default 60) frames are used to learn a
 **per-video baseline** (rolling mean/std) of "normal" crowd behaviour — no
-labeled training data needed. After that, each new frame's statistics are
-converted to z-scores against that baseline and run through a small,
-explainable rule set:
+labeled training data needed. After calibration, each frame's statistics are
+compared with the learned baseline. The detector currently reports five
+anomaly categories:
 
-- **RUNNING** — speed z-score spikes, but everyone's still moving in a
-  coherent direction (an orderly sprint, not a scatter).
-- **FIGHTING** — one tight spatial cluster shows high, statistically unusual
-  direction entropy while the rest of the crowd is calm (localized scuffle).
-- **PANIC** — speed AND variance both spike together, or chaotic motion is
-  detected across *most* of the crowd at once (widespread, not contained).
-- **UNUSUAL_MOTION** — generic catch-all for any other strong statistical
-  outlier that doesn't cleanly match the patterns above.
+| Category | Motion pattern used by the rule | How to interpret the alert |
+|---|---|---|
+| **RUNNING** | Crowd motion magnitude rises well above its baseline while direction entropy remains relatively low. The detector also looks for collective fast movement across multiple tracked people. | A group appears to accelerate or run in a broadly consistent direction, rather than scattering. This is a crowd-level motion pattern, not a per-person action label. |
+| **PANIC** | Several people move quickly while speed variation, direction changes, or chaotic motion across multiple spatial clusters is also elevated. | Fast, disorganized movement appears widespread. It is distinguished from a contained disturbance by how broadly the unusual motion is distributed. |
+| **FIGHTING** | A spatially contained group has unusually chaotic movement, with nearby tracks and fast movement or acceleration. | A localized altercation-like pattern may be occurring. The detector cannot confirm that people are actually fighting. |
+| **THREAT** | Nearby tracks show abrupt acceleration or direction changes, but the motion does not match the more specific localized-fighting rule. | An aggressive-interaction-like motion pattern is flagged for review; proximity and movement alone do not establish intent. |
+| **UNUSUAL_MOTION** | Motion magnitude, speed variation, or direction entropy is a strong statistical outlier, without matching one of the more specific rules above. | A general anomaly alert for movement that differs sharply from the scene's calibrated baseline. |
+
+These are explainable optical-flow heuristics, not semantic action recognition:
+they describe observed movement patterns and do not determine a person's intent
+or confirm an incident. Results depend on camera placement, visibility,
+tracking quality, crowd density, and a representative calibration period.
 
 Each anomaly type requires **2 consecutive frames** of the same signal before
 it's reported (debouncing), so single noisy frames don't trigger false alarms.
@@ -74,6 +78,12 @@ the anomaly region, and shows a status bar + alert banner on the frame.
 **Server** (`server.py`) is a FastAPI app that serves the frontend and
 streams annotated frames + JSON telemetry over a WebSocket
 (`/ws/stream`) as base64 JPEGs, so the browser shows a live "feed".
+The backend analyzes every processed frame, while the browser preview is sent
+at up to 12 FPS to reduce image-transfer and rendering overhead. The dashboard
+shows analyzed and preview frame numbers separately. Use **Export detections
+(Excel CSV)** to download one spreadsheet row per anomaly, including its frame
+number, detection time, type, score, and available details. The visible alert
+list shows the latest 40 detections.
 
 **CLI** (`run_cli.py`) runs the exact same pipeline without any web server —
 useful for quickly testing on a video file and saving an annotated output.
@@ -140,9 +150,12 @@ browser. In the dashboard:
 
 1. **Upload a video file** (drag-and-drop or click the upload box), **or**
    type a **live source** into "Live feed URL":
-   - `0` → your computer's default webcam
+   - `0` → the backend server's default webcam (only when explicitly selected)
    - `rtsp://user:pass@camera-ip:554/stream` → an RTSP CCTV camera
    - `http://camera-ip:8080/video` → an HTTP/MJPEG camera stream
+   Starting without choosing a video or live source does not open a webcam.
+   A hosted server such as Render does not have access to your computer's
+   webcam; source `0` refers to a camera attached to the server.
 2. Pick a model size (Nano = fastest, Medium = most accurate) and confidence
    threshold.
 3. Click **Start monitoring**. The video panel shows the live annotated feed;
@@ -201,36 +214,105 @@ Stock footage sites (Pexels, Pixabay) have free "crowd walking" and
 
 ## 5. Deploying for access from any device
 
-This project uses two services in production:
+This project uses a static frontend, an API backend, and Supabase for Google
+authentication and persistent analytics:
 
 - **Netlify** hosts the static dashboard in `frontend/`.
 - **Render** runs the Python FastAPI backend, YOLO detector, OpenCV pipeline,
   uploads, and WebSocket stream.
+- **Supabase** provides Google sign-in and Postgres storage for authorized
+  accounts, monitoring sessions, sampled frame metrics, and alerts.
+
+The deployment manifests at the repository root point to the application in
+`crowd-anomaly-detection (1)/crowd-anomaly-detection/`.
+
+### Configure Supabase
+
+1. Create a Supabase project and open its SQL Editor.
+2. Run [`supabase_schema.sql`](./supabase_schema.sql) to create the private
+   allowlist, analytics tables, and admin audit functions. Existing deployments
+   should run the updated script again to add the session-note and audit schema.
+3. In **Authentication > Providers**, enable Google and add the Google OAuth
+   client ID and secret. Add the Supabase callback URL shown on that page to
+   the Google OAuth client's authorized redirect URIs.
+4. Add the deployed frontend URL to Supabase's allowed redirect URLs.
+5. Copy the project URL, publishable key, and secret key from **Project
+   Settings > API Keys**. The secret key is backend-only and must never be
+   committed or placed in frontend configuration.
 
 ### Deploy the backend on Render
 
-1. Push this repository to GitHub.
-2. In Render, choose **New > Blueprint** and select the repository.
-3. Render detects `render.yaml` and creates the `sentry-crowd-anomaly-api`
-  service.
-4. Copy the deployed backend URL, such as
-  `https://sentry-crowd-anomaly-api.onrender.com`.
+1. Push this repository to GitHub. In Render, choose **New > Blueprint** and
+   select the repository. Render reads the root-level `render.yaml`, which
+   sets the application subdirectory and free service plan.
+2. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SECRET_KEY` in the
+   Render environment settings. The Blueprint marks these values as
+   dashboard-only; do not add real values to YAML or source files.
+3. Set `INITIAL_ADMIN_EMAIL` to the verified Google email that will bootstrap
+   the first administrator, using Render's environment settings rather than
+   committing the address. That exact account is added to the allowlist as
+   admin on its first successful sign-in.
+4. Set `FRONTEND_ORIGINS` to the exact deployed frontend origin, such as
+   `https://your-dashboard.netlify.app` (no trailing slash).
+5. Copy the API URL, such as `https://sentry-crowd-anomaly-api.onrender.com`.
 
-The first request downloads `yolo11n.pt`, so the first startup can take longer.
-Use a paid Render instance for reliable always-on processing; free instances
-may sleep when idle.
+The first request downloads `yolo11n.pt`, so startup can take longer. Render's
+free service may sleep while idle and has limited memory; it is suitable for a
+demo, not dependable low-latency monitoring. Analytics persist in Supabase even
+when the backend restarts; uploaded video files are temporary backend files.
+Uploaded video and camera streams are processed by Render when using this
+hosted backend. Only send footage you are authorized to process on that service;
+use a local backend instead for footage that must remain on your own machine.
 
 ### Deploy the dashboard on Netlify
 
-1. In Netlify, choose **Add new site > Import an existing project**.
-2. Select the same GitHub repository.
-3. Netlify detects `netlify.toml`; the publish directory is `frontend`.
-4. Before deploying, edit `frontend/config.js` and set
-  `window.SENTRY_API_URL` to the public Render backend URL.
-5. Deploy the site and open its `https://...netlify.app` URL from any device.
+1. Import this repository into Netlify. The root-level `netlify.toml` publishes
+   the nested `frontend/` directory and runs `netlify-build.js`.
+2. In Netlify's environment variables, set `SENTRY_API_URL` to the Render
+   service's HTTPS origin. The build writes this public URL to the generated
+   `frontend/runtime-config.js`; do not put any secret values in this variable.
+3. Deploy the frontend. Add the Netlify site URL to `FRONTEND_ORIGINS` on
+   Render and redeploy/restart the API.
+4. In Supabase Auth URL configuration, set the site URL to the Netlify origin
+   and confirm the redirect URL is allowed.
 
-The frontend automatically uses `wss://` for the WebSocket when served over
-HTTPS. Keep the Render backend URL on HTTPS as well.
+The browser uses a bearer token for API and WebSocket requests. Backend routes
+verify that token with Supabase and enforce the server-side email allowlist.
+Administrators can authorize Google emails, change roles, and revoke access in
+**Settings**. They can view sessions across accounts, add audited session notes,
+and delete sessions; deletion also removes that session's frame metrics and
+anomaly events, while the admin audit history is retained. Session creation
+continues through monitoring. There is no public registration. Configure HTTPS
+for both deployed services. Use **Analytics** for persisted session graphs and
+**Alerts** for saved frame references and exports.
+
+The Supabase publishable/anon key in browser code is public by design and is
+not an admin credential. The Supabase secret/service-role key, Google OAuth
+client secret, and admin bootstrap email must remain in private provider
+settings; never place them in `frontend/`, Netlify variables, or committed
+configuration. Supabase row-level security and the server-side allowlist must
+remain enabled. The current schema enables row-level security on its data
+tables; apply it to the Supabase project before using real data.
+
+### Local authentication setup
+
+The dashboard stays locked until Supabase is configured; it does not fall back
+to a client-only or demo login. For local use, copy `.env.example` to `.env`
+in the project folder and fill in these values:
+
+```text
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=sb_publishable_your-public-key
+SUPABASE_SECRET_KEY=sb_secret_your-private-key
+INITIAL_ADMIN_EMAIL=admin@example.com
+FRONTEND_ORIGINS=http://127.0.0.1:8000,http://localhost:8000
+```
+
+Use the same project URL and publishable key as `frontend/config.js`. Get the
+secret key from **Project Settings > API Keys**; it is backend-only. `.env` is
+git-ignored. In Supabase Auth URL settings, allow `http://127.0.0.1:8000` as a
+redirect, then start the app with `python server.py`. The backend still accepts
+the legacy `SUPABASE_SERVICE_ROLE_KEY` variable during migration.
 
 ### Free static preview
 
